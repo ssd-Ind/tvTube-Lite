@@ -10,8 +10,8 @@ android {
         applicationId = "com.tvtube.app"
         minSdk = 22
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         ndk {
             // 32-bit Fire TV Stick optimization

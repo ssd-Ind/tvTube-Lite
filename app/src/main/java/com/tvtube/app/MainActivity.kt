@@ -51,6 +51,19 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var currentActiveSegment: SponsorSegment? = null
     private var lastFocusedSegmentUuid: String? = null
+    @Volatile
+    private var sponsorBlockEnabled: Boolean = true
+    @Volatile
+    private var adBlockEnabled: Boolean = true
+    @Volatile
+    private var enabledCategories: Set<String> = setOf(
+        "sponsor", "selfpromo", "exclusive_access", "interaction",
+        "intro", "outro", "preview", "music_offtopic"
+    )
+    @Volatile
+    private var manualSkipCategories: Set<String> = setOf(
+        "sponsor", "selfpromo", "intro", "outro", "filler"
+    )
     private val bundledUserScript: String by lazy {
         assets.open("tvtube_userscript.js").bufferedReader().use { it.readText() }
     }
@@ -99,6 +112,88 @@ class MainActivity : AppCompatActivity() {
           return res;
         });
       };
+    }
+  } catch (e) {}
+
+  // 1b. Enforce tvTube Ad Block on fetch() and XHR immediately from onPageStarted (eliminates race condition)
+  function isAdBlockEnabled() {
+    try {
+      var raw = localStorage.getItem('ytaf-configuration');
+      if (raw) {
+        var cfg = window.JSON.parse(raw);
+        if (cfg && typeof cfg.enableAdBlock === 'boolean') return cfg.enableAdBlock;
+      }
+    } catch (e) {}
+    return true;
+  }
+
+  function stripAdsFromPayload(data) {
+    try {
+      if (!isAdBlockEnabled() || !data || typeof data !== 'object') return data;
+      if (data.adPlacements) data.adPlacements = [];
+      if (data.playerAds) data.playerAds = [];
+      if (data.adSlots) data.adSlots = [];
+      if (data.adBreakHeartbeatParams) delete data.adBreakHeartbeatParams;
+      var tvBrowse = data.contents && data.contents.tvBrowseRenderer && data.contents.tvBrowseRenderer.content &&
+        data.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer &&
+        data.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content &&
+        data.contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.sectionListRenderer;
+      if (tvBrowse && Array.isArray(tvBrowse.contents)) {
+        tvBrowse.contents = tvBrowse.contents.filter(function(item) {
+          return item && !item.adSlotRenderer;
+        });
+      }
+    } catch (e) {}
+    return data;
+  }
+
+  try {
+    if (window.Response && Response.prototype && Response.prototype.json && !Response.prototype.__tvTubeAdHooked) {
+      Response.prototype.__tvTubeAdHooked = true;
+      Response.prototype.json = function() {
+        return this.text().then(function(txt) {
+          return stripAdsFromPayload(window.JSON.parse(txt));
+        });
+      };
+    }
+    if (window.XMLHttpRequest && XMLHttpRequest.prototype && !XMLHttpRequest.prototype.__tvTubeAdHooked) {
+      XMLHttpRequest.prototype.__tvTubeAdHooked = true;
+      var origOpen = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__tvTubeUrl = typeof url === 'string' ? url : '';
+        return origOpen.apply(this, arguments);
+      };
+      var respDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
+      if (respDesc && respDesc.get) {
+        Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+          configurable: true,
+          get: function() {
+            var val = respDesc.get.call(this);
+            if (this.__tvTubeUrl && this.__tvTubeUrl.indexOf('/youtubei/v1/') !== -1 && val && typeof val === 'object') {
+              stripAdsFromPayload(val);
+            }
+            return val;
+          }
+        });
+      }
+      var textDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+      if (textDesc && textDesc.get) {
+        Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+          configurable: true,
+          get: function() {
+            var txt = textDesc.get.call(this);
+            if (this.__tvTubeUrl && this.__tvTubeUrl.indexOf('/youtubei/v1/') !== -1 && typeof txt === 'string' &&
+                (txt.indexOf('adPlacements') !== -1 || txt.indexOf('adSlots') !== -1 || txt.indexOf('playerAds') !== -1 || txt.indexOf('adSlotRenderer') !== -1)) {
+              try {
+                if (isAdBlockEnabled()) {
+                  return JSON.stringify(stripAdsFromPayload(window.JSON.parse(txt)));
+                }
+              } catch (e) {}
+            }
+            return txt;
+          }
+        });
+      }
     }
   } catch (e) {}
 
@@ -400,7 +495,7 @@ class MainActivity : AppCompatActivity() {
   if (!window.SpeechRecognition) window.SpeechRecognition = FireTvSpeechRecognition;
   if (!window.webkitSpeechRecognition) window.webkitSpeechRecognition = FireTvSpeechRecognition;
 
-  // 5. SponsorBlock playback monitor & seek helper
+  // 5. SponsorBlock playback monitor & settings sync
   window.__tvTubeSeekTo = function(sec) {
     try {
       var v = document.querySelector('video');
@@ -411,6 +506,20 @@ class MainActivity : AppCompatActivity() {
     } catch (e) {}
     return false;
   };
+
+  var __lastCfgSent = '';
+  function syncTvTubeConfigToBridge() {
+    try {
+      if (!window.__tvTubeBridge || !window.__tvTubeBridge.updateSettingsConfig) return;
+      var raw = localStorage.getItem('ytaf-configuration') || '{}';
+      if (raw !== __lastCfgSent) {
+        __lastCfgSent = raw;
+        window.__tvTubeBridge.updateSettingsConfig(raw);
+      }
+    } catch (e) {}
+  }
+  syncTvTubeConfigToBridge();
+  window.addEventListener('configChange', syncTvTubeConfigToBridge);
 
   function getWatchVideoId() {
     try {
@@ -426,10 +535,21 @@ class MainActivity : AppCompatActivity() {
 
   setInterval(function() {
     try {
+      syncTvTubeConfigToBridge();
       if (!window.__tvTubeBridge || !window.__tvTubeBridge.onPlaybackProgress) return;
       var h = window.location.hash || '';
       var isWatch = h.indexOf('watch') !== -1;
       var isAd = !!document.querySelector('.ad-showing');
+      if (isAd && isAdBlockEnabled()) {
+        try {
+          var skipAdBtn = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
+          if (skipAdBtn) skipAdBtn.click();
+          var av = document.querySelector('video');
+          if (av && isFinite(av.duration) && av.duration > 0 && av.currentTime < av.duration - 0.5) {
+            av.currentTime = av.duration;
+          }
+        } catch (e) {}
+      }
       var vid = (isWatch && !isAd) ? getWatchVideoId() : '';
       var v = document.querySelector('video');
       var t = (isWatch && !isAd && v && !isNaN(v.currentTime)) ? v.currentTime : -1;
@@ -489,6 +609,9 @@ class MainActivity : AppCompatActivity() {
             },
             onPlaybackProgressCallback = { videoId, positionSec, isWatchPage ->
                 handlePlaybackProgress(videoId, positionSec, isWatchPage)
+            },
+            onSettingsConfigCallback = { json ->
+                applySettingsConfig(json)
             }
         )
 
@@ -550,6 +673,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySettingsConfig(json: String) {
+        try {
+            val obj = JSONObject(json)
+            adBlockEnabled = obj.optBoolean("enableAdBlock", true)
+            sponsorBlockEnabled = obj.optBoolean("enableSponsorBlock", true)
+
+            val cats = HashSet<String>()
+            if (obj.optBoolean("enableSponsorBlockSponsor", true)) cats.add("sponsor")
+            if (obj.optBoolean("enableSponsorBlockIntro", true)) cats.add("intro")
+            if (obj.optBoolean("enableSponsorBlockOutro", true)) cats.add("outro")
+            if (obj.optBoolean("enableSponsorBlockInteraction", true)) cats.add("interaction")
+            if (obj.optBoolean("enableSponsorBlockSelfPromo", true)) cats.add("selfpromo")
+            if (obj.optBoolean("enableSponsorBlockExclusive", true)) cats.add("exclusive_access")
+            if (obj.optBoolean("enableSponsorBlockPreview", true)) cats.add("preview")
+            if (obj.optBoolean("enableSponsorBlockMusicOfftopic", true)) cats.add("music_offtopic")
+            if (obj.optBoolean("enableSponsorBlockFiller", false)) cats.add("filler")
+            enabledCategories = cats
+
+            val manArr = obj.optJSONArray("sponsorBlockManualSkips")
+            if (manArr != null) {
+                val man = HashSet<String>()
+                for (i in 0 until manArr.length()) {
+                    val v = manArr.optString(i)
+                    if (v.isNotBlank()) man.add(v)
+                }
+                manualSkipCategories = man
+            }
+            runOnUiThread { refreshSkipSponsorUi() }
+        } catch (e: Exception) {
+            Log.w("tvTubeConfig", "Failed to parse ytaf-configuration: ${e.message}")
+        }
+    }
+
     private fun handlePlaybackProgress(videoId: String, positionSec: Double, isWatchPage: Boolean) {
         if (videoId != currentVideoId) {
             skippedSegmentUuids.clear()
@@ -559,7 +715,7 @@ class MainActivity : AppCompatActivity() {
         currentPositionSec = positionSec
         currentIsWatchPage = isWatchPage
 
-        if (isWatchPage && videoId.isNotBlank()) {
+        if (isWatchPage && videoId.isNotBlank() && sponsorBlockEnabled) {
             sponsorBlockManager.fetchSegmentsIfNeeded(videoId) {
                 runOnUiThread { refreshSkipSponsorUi() }
             }
@@ -568,7 +724,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshSkipSponsorUi() {
-        if (!currentIsWatchPage || currentVideoId.isBlank() || currentPositionSec < 0.0) {
+        if (!currentIsWatchPage || !sponsorBlockEnabled || currentVideoId.isBlank() || currentPositionSec < 0.0) {
             currentActiveSegment = null
             if (skipSponsorButton.visibility != View.GONE) {
                 skipSponsorButton.visibility = View.GONE
@@ -580,10 +736,25 @@ class MainActivity : AppCompatActivity() {
         val active = sponsorBlockManager.findActiveSegment(
             currentVideoId,
             currentPositionSec,
-            skippedSegmentUuids
+            skippedSegmentUuids,
+            enabledCategories
         )
         currentActiveSegment = active
         if (active != null) {
+            if (active.category !in manualSkipCategories) {
+                // Auto-skip enabled for this category
+                skippedSegmentUuids.add(active.uuid)
+                currentActiveSegment = null
+                if (skipSponsorButton.visibility != View.GONE) {
+                    skipSponsorButton.visibility = View.GONE
+                }
+                webView.evaluateJavascript("window.__tvTubeSeekTo(${active.endTime});", null)
+                return
+            }
+            val label = SponsorBlockManager.skipButtonLabel(active.category)
+            if (skipSponsorButton.text.toString() != label) {
+                skipSponsorButton.text = label
+            }
             if (skipSponsorButton.visibility != View.VISIBLE) {
                 skipSponsorButton.visibility = View.VISIBLE
             }
@@ -667,6 +838,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                if (adBlockEnabled) {
+                    val u = request?.url?.toString().orEmpty().lowercase()
+                    if (u.contains("/pagead/") ||
+                        u.contains("doubleclick.net") ||
+                        u.contains("googlesyndication.com") ||
+                        u.contains("googleadservices.com") ||
+                        u.contains("/api/stats/ads") ||
+                        u.contains("/ptracking") ||
+                        u.contains("/get_midroll_info") ||
+                        u.contains("/youtubei/v1/player/ad_break")
+                    ) {
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -677,7 +869,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                webView.evaluateJavascript(FIRETV_ENHANCEMENTS_JS, null)
+                injectTvTubeScripts()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -689,7 +881,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun injectTvTubeScripts() {
         webView.evaluateJavascript(
-            "if(!window.__tvTubeInjected){window.__tvTubeInjected=true;\n$bundledUserScript\n}",
+            "if(!window.__tvTubeInjected&&document.body){window.__tvTubeInjected=true;try{\n$bundledUserScript\n}catch(e){}}",
             null
         )
         webView.evaluateJavascript(FIRETV_ENHANCEMENTS_JS, null)
@@ -788,6 +980,12 @@ class MainActivity : AppCompatActivity() {
                 webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
             }
         }
+    }
+
+    override fun onDestroy() {
+        sponsorBlockManager.shutdown()
+        webView.destroy()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

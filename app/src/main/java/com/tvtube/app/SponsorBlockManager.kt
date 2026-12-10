@@ -18,7 +18,7 @@ data class SponsorSegment(
 )
 
 /**
- * Fetches and caches community-submitted sponsor/promotional segments
+ * Fetches and caches community-submitted segments (sponsor, intro, outro, selfpromo, etc.)
  * from the SponsorBlock API without blocking video playback.
  */
 class SponsorBlockManager {
@@ -48,12 +48,14 @@ class SponsorBlockManager {
     fun findActiveSegment(
         videoId: String,
         positionSeconds: Double,
-        skippedUuids: Set<String>
+        skippedUuids: Set<String>,
+        enabledCategories: Set<String>
     ): SponsorSegment? {
-        if (videoId.isBlank() || positionSeconds < 0.0) return null
+        if (videoId.isBlank() || positionSeconds < 0.0 || enabledCategories.isEmpty()) return null
         val segments = cache[videoId] ?: return null
         for (segment in segments) {
             if (segment.uuid in skippedUuids) continue
+            if (segment.category !in enabledCategories) continue
             if (positionSeconds >= segment.startTime && positionSeconds < (segment.endTime - END_EPSILON_SECONDS)) {
                 return segment
             }
@@ -63,7 +65,9 @@ class SponsorBlockManager {
 
     private fun requestSegments(videoId: String): List<SponsorSegment> {
         val encodedVideoId = URLEncoder.encode(videoId, "UTF-8")
-        val encodedCategories = URLEncoder.encode("""["sponsor","selfpromo"]""", "UTF-8")
+        val categoriesJson =
+            """["sponsor","selfpromo","exclusive_access","interaction","intro","outro","preview","filler","music_offtopic"]"""
+        val encodedCategories = URLEncoder.encode(categoriesJson, "UTF-8")
         val endpoint = "$API_BASE_URL?videoID=$encodedVideoId&categories=$encodedCategories"
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -105,10 +109,26 @@ class SponsorBlockManager {
         return result
     }
 
+    fun shutdown() {
+        executor.shutdownNow()
+    }
+
     companion object {
         private const val TAG = "tvTubeSponsorBlock"
         private const val API_BASE_URL = "https://sponsor.ajay.app/api/skipSegments"
         private const val TIMEOUT_MS = 5000
         private const val END_EPSILON_SECONDS = 0.5
+
+        fun skipButtonLabel(category: String): String = when (category) {
+            "intro" -> "Skip Intro"
+            "outro" -> "Skip Outro"
+            "selfpromo" -> "Skip Self-Promo"
+            "exclusive_access" -> "Skip Exclusive"
+            "interaction" -> "Skip Interaction"
+            "preview" -> "Skip Preview"
+            "filler" -> "Skip Filler"
+            "music_offtopic" -> "Skip Off-Topic"
+            else -> "Skip Sponsor"
+        }
     }
 }

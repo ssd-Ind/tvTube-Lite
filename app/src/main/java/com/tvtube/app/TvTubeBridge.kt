@@ -39,7 +39,8 @@ class TvTubeBridge(
     private val activity: MainActivity,
     private val onVoiceQueryReady: (String) -> Unit,
     private val onSearchDialogClosed: () -> Unit = {},
-    private val onPlaybackProgressCallback: (String, Double, Boolean) -> Unit = { _, _, _ -> }
+    private val onPlaybackProgressCallback: (String, Double, Boolean) -> Unit = { _, _, _ -> },
+    private val onSettingsConfigCallback: (String) -> Unit = {}
 ) {
     @Volatile
     private var pendingVoiceResult: String = ""
@@ -122,6 +123,11 @@ class TvTubeBridge(
     }
 
     @JavascriptInterface
+    fun updateSettingsConfig(json: String) {
+        onSettingsConfigCallback(json)
+    }
+
+    @JavascriptInterface
     fun setFrameRate(frameRate: Float) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             activity.runOnUiThread {
@@ -199,11 +205,6 @@ class TvTubeBridge(
             }
         }
         return true
-    }
-
-    @JavascriptInterface
-    fun logDebug(msg: String) {
-        Log.i("tvTubeDbg", msg)
     }
 
     @JavascriptInterface

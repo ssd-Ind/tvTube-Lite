@@ -9,8 +9,8 @@
 | `minSdk` | `22` (Android 5.1) |
 | `targetSdk` | `34` (Android 14) |
 | `compileSdk` | `37` |
-| `versionCode` | `1` |
-| `versionName` | `1.0.0` |
+| `versionCode` | `2` |
+| `versionName` | `1.0.1` |
 | `abiFilters` | `armeabi-v7a` |
 
 ## Build Settings

@@ -2,32 +2,32 @@
 
 ## Overview
 
-`tvTube-Lite` integrates with the community-driven [SponsorBlock API](https://wiki.sponsor.ajay.app/) to display an interactive **Skip Sponsor** button during sponsored or self-promotional segments.
-
-Segments are **never** skipped automatically; the user decides whether to click **Skip Sponsor**.
+`tvTube-Lite` integrates with the community-driven [SponsorBlock API](https://wiki.sponsor.ajay.app/) to detect sponsored, promotional, intro, outro, and other non-content segments during video playback.
 
 ## Segment Retrieval & Caching
 
 - Implemented in `SponsorBlockManager.kt` (`app/src/main/java/com/tvtube/app/SponsorBlockManager.kt`).
-- Queries `https://sponsor.ajay.app/api/skipSegments?videoID=<id>&categories=["sponsor","selfpromo"]` on a background `SingleThreadExecutor` with 5-second connect and read timeouts.
+- Queries `https://sponsor.ajay.app/api/skipSegments` on a background `SingleThreadExecutor` with 5-second connect and read timeouts.
 - Supported categories:
-  - `sponsor` (paid sponsorships / promotions)
-  - `selfpromo` (unpaid self-promotion / merch)
+  - `sponsor` (Sponsor)
+  - `selfpromo` (Self-promotion)
+  - `exclusive_access` (Exclusive content)
+  - `interaction` (Interaction reminder)
+  - `intro` (Intro)
+  - `outro` (Outro)
+  - `preview` (Preview / Recap)
+  - `filler` (Filler)
+  - `music_offtopic` (Off-topic content)
 - Responses (including `404 Not Found` and transient failures) are cached per video ID in a `ConcurrentHashMap` so repeated API requests are avoided during playback.
 
-## Playback-Position Monitoring
+## Configuration & Skip Behavior
 
-- `FIRETV_ENHANCEMENTS_JS` polls the watch URL (`v=` parameter) and `<video>` `currentTime` every 500 ms (skipping when `.ad-showing` is active) and reports `(videoId, positionSeconds, isWatchPage)` to `TvTubeBridge.onPlaybackProgress(...)`.
-- Multiple sponsor segments in the same video are supported; skipped segment UUIDs are tracked in `skippedSegmentUuids` per video.
-
-## Skip Button Behavior
-
-- Positioned at `Gravity.BOTTOM | Gravity.END` (`96dp` bottom margin, `36dp` end margin) above the player scrub bar.
-- Visible (`View.VISIBLE`) only when `positionSeconds` falls within `[startTime, endTime - 0.5)`.
-- Requests D-pad focus when entering a segment so a single `OK`/`Select` click seeks immediately via `window.__tvTubeSeekTo(endTime)` and hides the button.
-- Pressing `Back` or any D-pad arrow moves focus back to the `WebView` player controls.
+- All SponsorBlock preferences are stored in `ytaf-configuration` and managed through **Settings → tvTube Settings → SponsorBlock Settings** (`Enable SponsorBlock`, `Manual SponsorBlock Segment Skip`, and `Segments`).
+- When a category is enabled and listed in `sponsorBlockManualSkips`, `MainActivity` displays a D-pad-focusable button (`Skip Sponsor`, `Skip Intro`, `Skip Outro`, `Skip Self-Promo`, `Skip Exclusive`, `Skip Interaction`, `Skip Preview`, `Skip Filler`, or `Skip Off-Topic`) at `Gravity.BOTTOM | Gravity.END`.
+- When a category is enabled and not listed in `sponsorBlockManualSkips`, playback seeks automatically to the end of the segment.
+- Clicking the skip button or pressing `OK`/`Select` seeks via `window.__tvTubeSeekTo(endTime)` and hides the button. Pressing `Back` or any D-pad arrow moves focus back to the `WebView` player controls.
 
 ## Limitations
 
-- Detection depends on community-submitted SponsorBlock segments; unsubmitted or newly uploaded videos may not have segments available.
-- Does not block or alter YouTube's own pre-roll/mid-roll ad playback.
+- Detection depends on community-submitted SponsorBlock segments; videos without submitted segments will not trigger skip prompts or automatic skips.
+- Does not replace platform ad-blocking (`Ad Block`).
