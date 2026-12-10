@@ -1,0 +1,21 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+captures/
+.kotlin/
+
+# Local IDE & environment files
+.idea/
+*.iml
+local.properties
+.DS_Store
+*.log
+
+# Signing keys & credentials
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+google-services.json
